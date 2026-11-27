@@ -2,11 +2,13 @@ use crate::config::SaveState;
 use crate::db::DBHandler;
 use crate::media_controls::{MediaController, start_souvlaki_thread};
 use crate::playback::{Command, Event, PlayerHandle, spawn_player};
+use crate::song::insert_songs;
 use crate::widgets::*;
 use egui::*;
 use egui_alignments::*;
 use image::DynamicImage;
 use rand::random_range;
+use rfd::{MessageDialog, MessageLevel};
 use souvlaki::{MediaControlEvent, MediaMetadata, MediaPlayback, MediaPosition, SeekDirection};
 use std::process::exit;
 use std::sync::atomic::Ordering;
@@ -198,6 +200,27 @@ impl App {
         sidebar_entry(ui, &mut self.screen, AppScreen::Current, "Player");
         sidebar_entry(ui, &mut self.screen, AppScreen::Songs, "Songs");
         sidebar_entry(ui, &mut self.screen, AppScreen::Search, "Search");
+        if ui.button("Import songs").clicked() {
+            if let Some(path) = rfd::FileDialog::new().set_title("Pick song directory to import").pick_folder() {
+                let poiop = insert_songs(path.to_str().unwrap(), true);
+                match poiop {
+                    Ok((added, skipped, non_songs)) => {
+                        MessageDialog::new()
+                            .set_level(MessageLevel::Info) // Also supports Warning and Error
+                            .set_title("Songs imported")
+                            .set_description(format!("Songs added: {}\nSongs already imported: {}\nNot audio files: {}", added, skipped, non_songs))
+                            .show();
+                    },
+                    Err(e) => {
+                        MessageDialog::new()
+                            .set_level(MessageLevel::Error) // Also supports Warning and Error
+                            .set_title("Songs failed to import")
+                            .set_description(format!("Error: {}", e))
+                            .show();
+                    }
+                }
+            }
+        };
         if self.screen != prev {
             self.screen_changed = true;
         }

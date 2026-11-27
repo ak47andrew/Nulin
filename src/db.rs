@@ -1,5 +1,5 @@
 use anyhow::{Result, bail};
-use chrono::{DateTime, Datelike, NaiveDate, SecondsFormat, Timelike};
+use chrono::{DateTime, Datelike, NaiveDate, Timelike};
 use lofty::tag::items::Timestamp;
 use rusqlite::{Connection, Error as SqliteError, Params, Row, params};
 
@@ -99,6 +99,12 @@ impl DBHandler {
             Ok(row.get::<_, u32>(0)?)
         })
         .unwrap_or(vec![0])[0] as usize
+    }
+
+    pub fn song_exsists(&self, path: &str) -> bool {
+        !self.get("SELECT * FROM songs WHERE path=?", [path], |row| Ok(()))
+            .unwrap_or(vec![])
+            .is_empty()
     }
 }
 

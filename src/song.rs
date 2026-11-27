@@ -110,11 +110,12 @@ impl Song {
 }
 
 const SUPPORTED_EXTENSIONS: [&str; 4] = ["mp3", "ogg", "wav", "flac"];
-pub fn load_songs(path: &str, is_recursive: bool) -> io::Result<Vec<Song>> {
-    // All DB stuff is fully for testing (probably... idk yet)
+pub fn insert_songs(path: &str, is_recursive: bool) -> io::Result<(u64, u64, u64)> {
     let db = DBHandler::new().unwrap();
+    let mut added = 0;
+    let mut skipped = 0;
+    let mut non_songs = 0;
 
-    let mut files = vec![];
     let mut dirs = vec![PathBuf::from(path)];
 
     while let Some(dir) = dirs.pop() {
@@ -128,27 +129,36 @@ pub fn load_songs(path: &str, is_recursive: bool) -> io::Result<Vec<Song>> {
             if path.is_file() {
                 let extension = path.extension();
                 if extension.is_none() {
+                    non_songs += 1;
                     continue;
                 }
 
                 let extension = extension.unwrap().to_str();
                 if extension.is_none() {
+                    non_songs += 1;
                     continue;
                 }
 
                 // &&* is crazy xDD
                 if !SUPPORTED_EXTENSIONS.contains(&&*extension.unwrap().to_lowercase()) {
+                    non_songs += 1;
                     continue;
+                }
+
+                if db.song_exsists(path.to_str().unwrap()) {
+                    println!("Skipping {:?}", path);
+                    skipped += 1;
+                    continue;
+                } else {
+                    println!("Inserting {:?}...", path);
+                    added += 1;
                 }
 
                 let song = Song::from_path(path).unwrap();
                 db.insert_song(&song).unwrap();
-                files.push(song);
             }
         }
     }
 
-    files.sort_by_cached_key(|x| x.display());
-
-    Ok(files)
+    Ok((added, skipped, non_songs))
 }
