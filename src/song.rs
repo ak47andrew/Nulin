@@ -3,6 +3,7 @@ use lofty::file::{AudioFile, TaggedFileExt};
 use lofty::probe::Probe;
 use lofty::tag::Accessor;
 use lofty::tag::items::Timestamp;
+use std::fs::read_to_string;
 use std::path::PathBuf;
 use std::{fs, io};
 
@@ -52,9 +53,10 @@ impl Song {
     }
 
     pub fn from_path(path: PathBuf) -> Option<Song> {
-        let filename = path.file_stem()?.to_str()?.to_string();
+        let filename = path.to_str().unwrap().to_string();
+        println!("{}", filename);
 
-        let tagged_file = Probe::open(path.clone()).ok()?.read().ok()?;
+        let tagged_file = Probe::open(path.clone()).ok().unwrap().read().ok().unwrap();
         let properties = tagged_file.properties();
         let duration = properties.duration().as_millis() as u32;
 
@@ -110,13 +112,14 @@ impl Song {
 }
 
 const SUPPORTED_EXTENSIONS: [&str; 4] = ["mp3", "ogg", "wav", "flac"];
-pub fn insert_songs(path: &str, is_recursive: bool) -> io::Result<(u64, u64, u64)> {
+pub fn insert_songs_from_dir(path: PathBuf, is_recursive: bool) -> io::Result<(u64, u64, u64)> {
     let db = DBHandler::new().unwrap();
     let mut added = 0;
     let mut skipped = 0;
     let mut non_songs = 0;
 
     let mut dirs = vec![PathBuf::from(path)];
+    let mut song_paths = vec![];
 
     while let Some(dir) = dirs.pop() {
         for entry in fs::read_dir(dir)? {
@@ -145,20 +148,44 @@ pub fn insert_songs(path: &str, is_recursive: bool) -> io::Result<(u64, u64, u64
                     continue;
                 }
 
-                if db.song_exsists(path.to_str().unwrap()) {
-                    println!("Skipping {:?}", path);
-                    skipped += 1;
-                    continue;
-                } else {
-                    println!("Inserting {:?}...", path);
-                    added += 1;
-                }
-
-                let song = Song::from_path(path).unwrap();
-                db.insert_song(&song).unwrap();
+                song_paths.push(path);
             }
         }
     }
 
+    // Ok((added, skipped, non_songs))
+    insert_songs(&song_paths, &db, &mut skipped, &mut added);
     Ok((added, skipped, non_songs))
+}
+
+pub fn insert_songs_from_m3u8(path: PathBuf) -> io::Result<(u64, u64)> {
+    let mut added = 0u64;
+    let mut skipped = 0u64;
+
+    let db = DBHandler::new().unwrap();
+    let songs = read_to_string(&path)?
+        .lines()
+        .filter(|x| !x.starts_with('#'))
+        .map(|x| path.parent().unwrap().join(x))
+        .collect::<Vec<PathBuf>>();
+
+    insert_songs(&songs, &db, &mut skipped, &mut added);
+
+    Ok((added, skipped))
+}
+
+fn insert_songs(songs: &[PathBuf], db: &DBHandler, skipped: &mut u64, added: &mut u64) {
+    for song in songs {
+        if db.song_exsists(song.to_str().unwrap()) {
+            println!("Skipping {:?}", song);
+            *skipped += 1;
+            continue;
+        } else {
+            println!("Inserting {:?}...", song);
+            *added += 1;
+        }
+
+        let song = Song::from_path(song.clone()).unwrap();
+        db.insert_song(&song).unwrap();
+    }
 }

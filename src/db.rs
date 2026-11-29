@@ -91,7 +91,7 @@ impl DBHandler {
     pub fn get_songs(&self) -> Vec<Song> {
         // TODO: return SongHeadless and make .extend() because fetching 100MB of data from 3k songs is crazy.
         // And this one only used for a search and song listings
-        self.get_to_obj("SELECT * FROM songs", []).unwrap_or(vec![])
+        self.get_to_obj("SELECT * FROM songs ORDER BY song_id", []).unwrap_or(vec![])
     }
 
     pub fn get_songs_len(&self) -> usize {
@@ -102,7 +102,7 @@ impl DBHandler {
     }
 
     pub fn song_exsists(&self, path: &str) -> bool {
-        !self.get("SELECT * FROM songs WHERE path=?", [path], |row| Ok(()))
+        !self.get("SELECT * FROM songs WHERE path=?", [path], |_| Ok(()))
             .unwrap_or(vec![])
             .is_empty()
     }
