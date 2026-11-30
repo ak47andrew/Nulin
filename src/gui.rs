@@ -445,8 +445,8 @@ impl App {
             idx = (idx as i32 + offset) as usize % self.conn.get_songs_len();
         }
 
-        // Fucking bodge. TODO: rewrite this whole-ass thing to use actual IDs from the DB or fetch the whole thing and use internal IDs for that or we'll keep bodging until the end of the universe
-
+        // This whole project is a fucking bodge. TODO: rewrite this whole-ass thing to use actual IDs from the DB
+        // or fetch the whole thing and use internal IDs for that or we'll keep bodging until the end of the universe
         if idx == 0 {
             idx = 1;
         }
@@ -613,10 +613,12 @@ impl eframe::App for App {
                 self.prev_song(ui);
             }
             if ui.input(|i| i.key_pressed(Key::ArrowUp)) {
-                self.set_volume(self.config.volume + 0.01);
+                let volume = *self.player_handle.shared.volume.lock().unwrap();
+                self.set_volume(volume + 0.01);
             }
             if ui.input(|i| i.key_pressed(Key::ArrowDown)) {
-                self.set_volume(self.config.volume - 0.01);
+                let volume = *self.player_handle.shared.volume.lock().unwrap();
+                self.set_volume(volume - 0.01);
             }
             if ui.input(|i| i.key_pressed(Key::ArrowLeft)) {
                 self.seek(
