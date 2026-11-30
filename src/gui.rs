@@ -240,8 +240,8 @@ impl App {
                             .set_level(MessageLevel::Info) // Also supports Warning and Error
                             .set_title("Songs imported")
                             .set_description(format!(
-                            "Songs added: {}\nSongs already imported: {}",
-                            added, skipped
+                                "Songs added: {}\nSongs already imported: {}",
+                                added, skipped
                             ))
                             .show();
                     }
@@ -307,7 +307,9 @@ impl App {
             ui,
             "songs",
             self.conn
-                .get("SELECT song_id FROM songs ORDER BY song_id", [], |x| Ok(x.get::<_, u32>(0)?))
+                .get("SELECT song_id FROM songs ORDER BY song_id", [], |x| {
+                    Ok(x.get::<_, u32>(0)?)
+                })
                 .unwrap()
                 .into_iter()
                 .map(|x| x as usize)
@@ -437,10 +439,16 @@ impl App {
             Some(idx) => idx,
             None => return, // Moving on None doesn't do shit, so we don't care in the slightest
         };
-        if offset < 0 && idx as i32 + offset < 0 {
+        if offset < 0 && idx as i32 + offset < 1 {
             idx = (self.conn.get_songs_len() as i32 + idx as i32 + offset) as usize;
         } else {
             idx = (idx as i32 + offset) as usize % self.conn.get_songs_len();
+        }
+
+        // Fucking bodge. TODO: rewrite this whole-ass thing to use actual IDs from the DB or fetch the whole thing and use internal IDs for that or we'll keep bodging until the end of the universe
+
+        if idx == 0 {
+            idx = 1;
         }
 
         self.set_track(ui, Some(idx));
@@ -604,6 +612,30 @@ impl eframe::App for App {
             if ui.input(|i| i.key_pressed(Key::B)) {
                 self.prev_song(ui);
             }
+            if ui.input(|i| i.key_pressed(Key::ArrowUp)) {
+                self.set_volume(self.config.volume + 0.01);
+            }
+            if ui.input(|i| i.key_pressed(Key::ArrowDown)) {
+                self.set_volume(self.config.volume - 0.01);
+            }
+            if ui.input(|i| i.key_pressed(Key::ArrowLeft)) {
+                self.seek(
+                    self.player_handle
+                        .shared
+                        .position_ms
+                        .load(Ordering::Relaxed)
+                        .saturating_sub((1.0 * 1000.0) as u64),
+                );
+            }
+            if ui.input(|i| i.key_pressed(Key::ArrowRight)) {
+                self.seek(
+                    self.player_handle
+                        .shared
+                        .position_ms
+                        .load(Ordering::Relaxed)
+                        .saturating_add((1.0 * 1000.0) as u64),
+                );
+            }
         }
 
         if self.last_saved.elapsed().as_secs() > 5 && self.is_playing() {
@@ -623,7 +655,7 @@ impl eframe::App for App {
                     if let Some(controls) = &mut self.media_controls
                         && let Some(playing_idx) = self.playing_idx
                     {
-                        let song = self.conn.get_song(playing_idx).unwrap(); // There's a tiny possibility that entry can get deleted between loading the song and it actually getting loaded, but... I'm fine ty 
+                        let song = self.conn.get_song(playing_idx).unwrap(); // There's a tiny possibility that entry can get deleted between loading the song and it actually getting loaded, but... I'm fine ty
                         let s = MediaMetadata {
                             title: song.title.as_deref(),
                             album: song.album.as_deref(),
