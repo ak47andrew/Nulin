@@ -7,7 +7,7 @@ use crate::widgets::*;
 use egui::*;
 use egui_alignments::*;
 use image::DynamicImage;
-use rand::random_range;
+use rand::seq::SliceRandom;
 use rfd::{MessageDialog, MessageLevel};
 use souvlaki::{MediaControlEvent, MediaMetadata, MediaPlayback, MediaPosition, SeekDirection};
 use std::process::exit;
@@ -23,12 +23,11 @@ pub enum AppScreen {
 
 pub struct App {
     screen: AppScreen,
-    // This fucks up whole transition logic for me. Readd once transition is over as cache (so we're not fetching DB each frame)
-    // songs: Vec<Song>, // Only loaded when Search or Songs is active, otherwise empty
+    queue: Vec<usize>, // IDs from DB
     player_handle: PlayerHandle,
     media_controls: Option<MediaController>,
     selected_idx: Option<usize>,
-    playing_idx: Option<usize>,
+    playing_queue_idx: Option<usize>,
     cover_image: Option<TextureHandle>,
     default_cover_image: DynamicImage,
     config: SaveState,
@@ -55,15 +54,6 @@ impl App {
             .show(ui, |ui| {
                 self.draw_sidebar(ui);
             });
-
-        // TODO bring back once self.songs is a thing
-        // if self.screen_changed {
-        //     self.songs = match self.screen {
-        //         AppScreen::Current => vec![],
-
-        //         AppScreen::Songs | AppScreen::Search => self.conn.get_songs(),
-        //     }
-        // }
 
         // Here it's used straight away, so we can safely reset self.screen_changed at the start of the next frame
         CentralPanel::default().show(ui, |ui| match self.screen {
@@ -119,9 +109,15 @@ impl App {
             )
             .clicked()
             {
-                // self.prev_song(ui);
                 self.config.shuffle = !self.config.shuffle;
+                if self.config.shuffle {
+                    self.rand_queue();
+                } else {
+                    self.load_queue();
+                }
                 self.save_config();
+                self.selected_idx = self.playing_queue_idx;
+                self.screen_changed = true;
             }
             if circular_button(ui, 50.0, RichText::new("⏮️").size(35.0)).clicked() {
                 self.prev_song(ui);
@@ -209,7 +205,7 @@ impl App {
                 match poiop {
                     Ok((added, skipped, non_songs)) => {
                         MessageDialog::new()
-                            .set_level(MessageLevel::Info) // Also supports Warning and Error
+                            .set_level(MessageLevel::Info)
                             .set_title("Songs imported")
                             .set_description(format!(
                                 "Songs added: {}\nSongs already imported: {}\nNot audio files: {}",
@@ -219,7 +215,7 @@ impl App {
                     }
                     Err(e) => {
                         MessageDialog::new()
-                            .set_level(MessageLevel::Error) // Also supports Warning and Error
+                            .set_level(MessageLevel::Error)
                             .set_title("Songs failed to import")
                             .set_description(format!("Error: {}", e))
                             .show();
@@ -237,7 +233,7 @@ impl App {
                 match poiop {
                     Ok((added, skipped)) => {
                         MessageDialog::new()
-                            .set_level(MessageLevel::Info) // Also supports Warning and Error
+                            .set_level(MessageLevel::Info)
                             .set_title("Songs imported")
                             .set_description(format!(
                                 "Songs added: {}\nSongs already imported: {}",
@@ -247,7 +243,7 @@ impl App {
                     }
                     Err(e) => {
                         MessageDialog::new()
-                            .set_level(MessageLevel::Error) // Also supports Warning and Error
+                            .set_level(MessageLevel::Error)
                             .set_title("Songs failed to import")
                             .set_description(format!("Error: {}", e))
                             .show();
@@ -263,12 +259,12 @@ impl App {
     // Central Panel modes
     fn draw_central_current(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         if let Some(texture_handle) = &self.cover_image
-            && let Some(idx) = self.playing_idx
+            && let Some(idx) = self.playing_queue_idx
         {
-            let song = match self.conn.get_song(idx) {
+            let song = match self.conn.get_song(self.queue[idx] as usize) {
                 Some(s) => s,
                 None => {
-                    self.playing_idx = None;
+                    self.playing_queue_idx = None;
                     return;
                 } // Song wasn't found (for example if it was deleted away from db) so we reset
             };
@@ -301,20 +297,9 @@ impl App {
 
     fn draw_central_songs(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         if self.screen_changed {
-            self.selected_idx = self.playing_idx;
+            self.selected_idx = self.playing_queue_idx;
         }
-        self.song_list(
-            ui,
-            "songs",
-            self.conn
-                .get("SELECT song_id FROM songs ORDER BY song_id", [], |x| {
-                    Ok(x.get::<_, u32>(0)?)
-                })
-                .unwrap()
-                .into_iter()
-                .map(|x| x as usize)
-                .collect(),
-        );
+        self.song_list(ui, "songs", (0..self.queue.len()).collect());
     }
 
     fn draw_central_search(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
@@ -336,7 +321,6 @@ impl App {
             .split_whitespace()
             .map(|x| x.to_string())
             .collect::<Vec<_>>();
-        // println!("{:?}", params);
         if params.is_empty() {
             return vec![];
         }
@@ -347,14 +331,15 @@ impl App {
                 .repeat(params.len() - 1)
                 .as_str();
 
-        // println!("{}", command);
         self.conn
             .get(command.as_str(), rusqlite::params_from_iter(params), |x| {
                 Ok(x.get::<_, u32>(0)?)
             })
             .unwrap()
             .into_iter()
-            .map(|x| x as usize)
+            .map(|x| self.queue.iter().position(|&y| y == (x as usize)))
+            .filter(|x| x.is_some())
+            .map(|x| x.unwrap())
             .collect()
     }
 
@@ -376,7 +361,7 @@ impl App {
         area.show_rows(ui, row_h, indexes.len(), |ui, row_range| {
             for ind in row_range {
                 let ind = indexes[ind];
-                let song = match self.conn.get_song(ind) {
+                let song = match self.conn.get_song(self.queue[ind] as usize) {
                     Some(s) => s,
                     None => continue,
                 };
@@ -400,22 +385,21 @@ impl App {
             self.selected_idx = Some(ind);
         }
         if is_dc {
-            self.playing_idx = new_ind;
-            self.config.search_input = String::new();
+            self.playing_queue_idx = new_ind;
             self.set_track(ui, new_ind);
             self.play_selected();
         }
     }
 
     fn set_track(&mut self, ui: &mut Ui, idx: Option<usize>) {
-        self.playing_idx = idx;
+        self.playing_queue_idx = idx;
         self.selected_idx = idx;
         if idx.is_none() {
             self.cover_image = None;
             return;
         }
-        let idx = self.playing_idx.unwrap();
-        let song = self.conn.get_song(idx).unwrap(); // This should never return None, tho I'm not sure
+        let idx = self.playing_queue_idx.unwrap();
+        let song = self.conn.get_song(self.queue[idx] as usize).unwrap(); // This should never return None, tho I'm not sure
         let rgba = if let Some(art) = &song.get_art() {
             match image::load_from_memory(art) {
                 Ok(s) => s.to_rgba8(),
@@ -435,27 +419,17 @@ impl App {
 
     fn change_track(&mut self, ui: &mut Ui, offset: i32) {
         // Calculate next index
-        let mut idx = match self.playing_idx {
+        let mut idx = match self.playing_queue_idx {
             Some(idx) => idx,
             None => return, // Moving on None doesn't do shit, so we don't care in the slightest
         };
-        if offset < 0 && idx as i32 + offset < 1 {
-            idx = (self.conn.get_songs_len() as i32 + idx as i32 + offset) as usize;
+        if offset < 0 && idx as i32 + offset < 0 {
+            idx = (self.queue.len() as i32 + idx as i32 + offset) as usize;
         } else {
-            idx = (idx as i32 + offset) as usize % self.conn.get_songs_len();
-        }
-
-        // This whole project is a fucking bodge. TODO: rewrite this whole-ass thing to use actual IDs from the DB
-        // or fetch the whole thing and use internal IDs for that or we'll keep bodging until the end of the universe
-        if idx == 0 {
-            idx = 1;
+            idx = (idx as i32 + offset) as usize % self.queue.len();
         }
 
         self.set_track(ui, Some(idx));
-    }
-
-    fn randomize_track(&mut self, ui: &mut Ui) {
-        self.set_track(ui, Some(random_range(0..self.conn.get_songs_len())));
     }
 
     fn toggle_pause(&self) {
@@ -475,11 +449,17 @@ impl App {
     }
 
     fn play_selected(&mut self) {
-        match self.playing_idx {
+        match self.playing_queue_idx {
             Some(idx) => {
                 self.player_handle
                     .tx
-                    .send(Command::Play(self.conn.get_song(idx).unwrap().path.clone()))
+                    .send(Command::Play(
+                        self.conn
+                            .get_song(self.queue[idx] as usize)
+                            .unwrap()
+                            .path
+                            .clone(),
+                    ))
                     .unwrap();
             }
             None => {
@@ -490,11 +470,7 @@ impl App {
     }
 
     fn next_song(&mut self, ui: &mut Ui) {
-        if self.config.shuffle {
-            self.randomize_track(ui);
-        } else {
-            self.change_track(ui, 1);
-        }
+        self.change_track(ui, 1);
         self.play_selected();
     }
 
@@ -506,11 +482,7 @@ impl App {
             .load(Ordering::Relaxed)
             < 1000
         {
-            if self.config.shuffle {
-                self.randomize_track(ui);
-            } else {
-                self.change_track(ui, -1);
-            }
+            self.change_track(ui, -1);
         }
         self.play_selected();
     }
@@ -535,7 +507,7 @@ impl App {
         if !self.is_config_applied {
             return; // Config isn't fully applied so saving at this point will fuck up the config state
         }
-        self.config.song_id = self.playing_idx;
+        self.config.song_id = self.playing_queue_idx.map(|s| self.queue[s] as usize);
         self.config.volume = *self.player_handle.shared.volume.lock().unwrap();
         self.config.progress_ms = self
             .player_handle
@@ -549,6 +521,28 @@ impl App {
     fn is_playing(&self) -> bool {
         self.player_handle.shared.playing.load(Ordering::Relaxed)
     }
+
+    fn rand_queue(&mut self) {
+        let raw_id = self.playing_queue_idx.map(|x| self.queue[x]);
+        self.queue = self.conn.get_song_ids();
+        self.queue.shuffle(&mut rand::rng());
+        self.set_playing_id_raw(raw_id);
+    }
+
+    fn load_queue(&mut self) {
+        let raw_id = self.playing_queue_idx.map(|x| self.queue[x]);
+        self.queue = self.conn.get_song_ids();
+        self.set_playing_id_raw(raw_id);
+    }
+
+    fn set_playing_id_raw(&mut self, raw_id: Option<usize>) {
+        self.playing_queue_idx = raw_id.and_then(|x| self.queue.iter().position(|&y| y == x));
+    }
+
+    fn set_track_raw(&mut self, ui: &mut Ui, raw_id: Option<usize>) {
+        self.set_playing_id_raw(raw_id);
+        self.set_track(ui, self.playing_queue_idx);
+    }
 }
 
 impl Default for App {
@@ -556,9 +550,10 @@ impl Default for App {
         let config = SaveState::load_or_default();
 
         let s = Self {
+            queue: vec![],
             screen: AppScreen::Current,
             selected_idx: None,
-            playing_idx: None,
+            playing_queue_idx: None,
             cover_image: None,
             player_handle: spawn_player(),
             media_controls: start_souvlaki_thread(),
@@ -590,19 +585,23 @@ impl Drop for App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         if !self.is_config_applied {
+            if self.config.shuffle {
+                self.rand_queue();
+            } else {
+                self.load_queue();
+            }
             self.set_volume(self.config.volume);
-            self.set_track(ui, self.config.song_id);
-            self.play_selected();
-            self.pause();
-            self.seek(self.config.progress_ms);
+            self.set_track_raw(ui, self.config.song_id);
+            if self.playing_queue_idx.is_some() {
+                self.play_selected();
+                self.pause();
+                self.seek(self.config.progress_ms);
+            }
             self.is_config_applied = true;
             self.save_config();
         }
 
         if !ui.ctx().egui_wants_keyboard_input() {
-            if ui.input(|i| i.key_pressed(Key::Escape)) {
-                ui.send_viewport_cmd(ViewportCommand::Close);
-            }
             if ui.input(|i| i.key_pressed(Key::Space)) {
                 self.toggle_pause();
             }
@@ -655,9 +654,12 @@ impl eframe::App for App {
                 }
                 Event::SongLoaded => {
                     if let Some(controls) = &mut self.media_controls
-                        && let Some(playing_idx) = self.playing_idx
+                        && let Some(playing_idx) = self.playing_queue_idx
                     {
-                        let song = self.conn.get_song(playing_idx).unwrap(); // There's a tiny possibility that entry can get deleted between loading the song and it actually getting loaded, but... I'm fine ty
+                        let song = self
+                            .conn
+                            .get_song(self.queue[playing_idx] as usize)
+                            .unwrap(); // There's a tiny possibility that entry can get deleted between loading the song and it actually getting loaded, but... I'm fine ty
                         let s = MediaMetadata {
                             title: song.title.as_deref(),
                             album: song.album.as_deref(),
@@ -728,7 +730,7 @@ impl eframe::App for App {
                 MediaControlEvent::Next => self.next_song(ui),
                 MediaControlEvent::Previous => self.prev_song(ui),
                 MediaControlEvent::Stop => {
-                    self.playing_idx = None;
+                    self.playing_queue_idx = None;
                     self.play_selected()
                 }
                 MediaControlEvent::Seek(_) => {

@@ -72,13 +72,22 @@ impl DBHandler {
              song.duration,
              // song.date.map(|x| x.to_string()) // This is basically working bc .to_string is ISO-8601. It's a hack, but well fuck
              // Upd: well, guess what... it's not! This piece of ass, even tho documented to save to ISO-8601, doesn't do that.
-             // Yandex Music downloads only returned with a year so it was saved as "2024" and breaks fucking everything on load.
-             // As GTA 5 devs said: "Stupid fuck"
+             // Yandex Music downloads only returned with a year so it was saved as "2024" and breaks fucking everything on load. Stupid fuck
              // I'm just gonna save/load timestamps and get `chrono` back into place
             song.date.map(|x| save_lofty_timestamp(&x))
          ])?;
 
         Ok(())
+    }
+
+    pub fn get_song_ids(&self) -> Vec<usize> {
+        self.get("SELECT song_id FROM songs ORDER BY song_id", [], |s| {
+            Ok(s.get::<_, u32>(0))
+        })
+        .unwrap_or(vec![])
+        .into_iter()
+        .map(|x| x.unwrap() as usize)
+        .collect::<Vec<usize>>()
     }
 
     pub fn get_song(&self, id: usize) -> Option<Song> {
@@ -91,7 +100,8 @@ impl DBHandler {
     pub fn get_songs(&self) -> Vec<Song> {
         // TODO: return SongHeadless and make .extend() because fetching 100MB of data from 3k songs is crazy.
         // And this one only used for a search and song listings
-        self.get_to_obj("SELECT * FROM songs ORDER BY song_id", []).unwrap_or(vec![])
+        self.get_to_obj("SELECT * FROM songs ORDER BY song_id", [])
+            .unwrap_or(vec![])
     }
 
     pub fn get_songs_len(&self) -> usize {
@@ -102,7 +112,8 @@ impl DBHandler {
     }
 
     pub fn song_exsists(&self, path: &str) -> bool {
-        !self.get("SELECT * FROM songs WHERE path=?", [path], |_| Ok(()))
+        !self
+            .get("SELECT * FROM songs WHERE path=?", [path], |_| Ok(()))
             .unwrap_or(vec![])
             .is_empty()
     }
