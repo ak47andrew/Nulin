@@ -1,5 +1,5 @@
 use crate::config::SaveState;
-use crate::db::DBHandler;
+use crate::db::{DBHandler, fold};
 use crate::media_controls::{MediaController, start_souvlaki_thread};
 use crate::playback::{Command, Event, PlayerHandle, spawn_player};
 use crate::song::{insert_songs_from_dir, insert_songs_from_m3u8};
@@ -10,6 +10,7 @@ use image::DynamicImage;
 use rand::seq::SliceRandom;
 use rfd::{MessageDialog, MessageLevel};
 use souvlaki::{MediaControlEvent, MediaMetadata, MediaPlayback, MediaPosition, SeekDirection};
+use std::collections::HashMap;
 use std::process::exit;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -313,33 +314,40 @@ impl App {
     }
 
     fn search_songs(&self) -> Vec<usize> {
-        // Make fuzzy bs stuff by mixing up AND/OR and returning them together so we can get like a rating
-        let params = self
-            .config
-            .search_input
-            .to_lowercase()
+        const HAYSTACK: &str =
+            "ufold(IFNULL(title, '') || ' ' || IFNULL(artists, '') || ' ' || IFNULL(album, ''))";
+
+        let terms: Vec<String> = fold(&self.config.search_input)
             .split_whitespace()
-            .map(|x| x.to_string())
-            .collect::<Vec<_>>();
-        if params.is_empty() {
+            .map(str::to_owned)
+            .collect();
+        if terms.is_empty() {
             return vec![];
         }
-        const SAMPLE: &'static str = "(IFNULL(title, '') || ' ' || IFNULL(artists, '') || ' ' || IFNULL(album, '')) LIKE '%' || ? || '%'";
-        let command = "SELECT song_id FROM songs WHERE ".to_string()
-            + SAMPLE
-            + (" AND ".to_string() + SAMPLE)
-                .repeat(params.len() - 1)
-                .as_str();
 
-        self.conn
-            .get(command.as_str(), rusqlite::params_from_iter(params), |x| {
-                Ok(x.get::<_, u32>(0)?)
-            })
-            .unwrap()
-            .into_iter()
-            .map(|x| self.queue.iter().position(|&y| y == (x as usize)))
-            .filter(|x| x.is_some())
-            .map(|x| x.unwrap())
+        let where_clause = vec![format!("instr({HAYSTACK}, ?) > 0"); terms.len()].join(" AND ");
+        let sql = format!("SELECT song_id FROM songs WHERE {where_clause}");
+
+        let ids = match self
+            .conn
+            .get(&sql, rusqlite::params_from_iter(terms), |row| {
+                row.get::<_, u32>(0).map_err(|x| x.into())
+            }) {
+            Ok(ids) => ids,
+            Err(e) => {
+                eprintln!("song search failed: {e:?}");
+                return vec![];
+            }
+        };
+
+        // song_id -> first index in queue, built once instead of a linear scan per result
+        let mut pos: HashMap<usize, usize> = HashMap::with_capacity(self.queue.len());
+        for (i, &id) in self.queue.iter().enumerate() {
+            pos.entry(id).or_insert(i);
+        }
+
+        ids.into_iter()
+            .filter_map(|id| pos.get(&(id as usize)).copied())
             .collect()
     }
 

@@ -1,7 +1,9 @@
 use anyhow::{Result, bail};
 use chrono::{DateTime, Datelike, NaiveDate, Timelike};
 use lofty::tag::items::Timestamp;
+use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, Error as SqliteError, Params, Row, params};
+use unicode_normalization::UnicodeNormalization;
 
 use crate::{config::get_base_path, song::Song};
 
@@ -13,10 +15,22 @@ pub trait FromDBRow: Sized {
     fn from_row(row: &Row) -> Result<Self>;
 }
 
+pub fn fold(s: &str) -> String {
+    s.nfkc().collect::<String>().to_lowercase()
+}
+
 impl DBHandler {
     pub fn new() -> Result<Self> {
         let conn = Connection::open(get_base_path().join("nulin.db"))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
+
+        conn.create_scalar_function(
+            "ufold",
+            1,
+            FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+            |ctx| Ok(fold(&ctx.get::<Option<String>>(0)?.unwrap_or_default())),
+        )?;
+
         let obj = Self { conn };
 
         if obj
